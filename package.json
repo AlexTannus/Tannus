@@ -1,0 +1,13 @@
+{
+  "name": "tannus-meme-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "check": "node --check worker.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.102.0"
+  }
+}
