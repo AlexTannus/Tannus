@@ -1,0 +1,14 @@
+{
+  "name": "tannus-meme-bot",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-25",
+  "workers_dev": true,
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tannus-db",
+      "database_id": "b09327a9-d7a0-4d54-b695-8b325ef83bc5"
+    }
+  ]
+}
