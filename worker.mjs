@@ -79,6 +79,29 @@ async function list(e,chat) {
   await send(e,chat,'Carteiras ('+rows.length+')\n\n'+part.map(line).join('\n\n'),{inline_keyboard:part.map(w=>[{text:'📋 Copiar',copy_text:{text:w.address}},{text:'✏️ '+w.label.slice(0,18),callback_data:'rename:'+w.address},{text:'🗑 Remover',callback_data:'remove:'+w.address}])});
  }
 }
+// Private, administrator-only bulk restoration. Watchlist entries are never stored in GitHub.
+export function parseImport(text) {
+ const rows=String(text).trim().split(/\r?\n/).slice(1).filter(x=>x.trim());
+ if(!rows.length||rows.length>MAX_WALLETS)throw Error('Envie de 1 a '+MAX_WALLETS+' linhas após /importar.');
+ const seen=new Set(),result=[];
+ for(const [i,row] of rows.entries()){
+  const parts=row.split('|').map(s=>s.trim());const [mode,label,address]=parts;
+  if(parts.length!==3||!Object.hasOwn(modes,mode)||!safeLabel(label)||!addr(address))throw Error('Linha '+(i+1)+' inválida. Use dev|Nome do jogo|ENDERECO.');
+  if(seen.has(address))throw Error('Endereço repetido na linha '+(i+1)+'.');
+  seen.add(address);result.push({mode,label,address});
+ }
+ return result;
+}
+async function bulkImport(e,chat,text) {
+ let items;try{items=parseImport(text);}catch(err){return send(e,chat,err.message);}
+ const existing=new Set((await all(e,'SELECT address FROM wallets')).map(w=>w.address));
+ const pending=items.filter(w=>!existing.has(w.address));
+ if(existing.size+pending.length>MAX_WALLETS)return send(e,chat,'Limite de '+MAX_WALLETS+' carteiras. Nenhuma foi alterada.');
+ if(!pending.length)return send(e,chat,'Todas as '+items.length+' carteiras já estão cadastradas. Nenhum cadastro foi alterado.');
+ const now=Math.floor(Date.now()/1000);
+ await e.DB.batch(pending.map(w=>db(e,'INSERT OR IGNORE INTO wallets(address,label,mode,started) VALUES(?,?,?,?)',w.address,w.label,w.mode,now)));
+ return send(e,chat,'✅ Importadas: '+pending.length+'\nJá cadastradas e preservadas: '+(items.length-pending.length)+await syncNote(e));
+}
 async function telegram(e,u){
  const m=u.message||u.callback_query?.message;
  if(!m||m.chat?.type!=='private')return;
@@ -111,6 +134,7 @@ async function telegram(e,u){
  }
  const [raw,...args]=text.split(/\s+/);const cmd=raw?.split('@')[0];
  if(cmd==='/start'||cmd==='/menu'||cmd==='/cancelar'){await saveDraft(null);return send(e,chat,'🏁 Tannus Meme Bot\n/vigiar — adicionar carteira\n/listar — carteiras e nomes\n/renomear — editar\n/remover — remover\n/estado — conexão\n/sincronizar — atualizar Helius\nSomente alertas, sem operações financeiras.');}
+ if(cmd==='/importar'){await saveDraft(null);return bulkImport(e,chat,text);}
  if(['/vigiar','/acompanhar'].includes(cmd)){
    if(args.length&&!addr(args[0]))return send(e,chat,'Endereço inválido. Use /vigiar ou /vigiar ENDEREÇO.');
    await saveDraft({step:'mode',address:args[0]||null});return send(e,chat,'Escolha a modalidade:',modeKeys);
