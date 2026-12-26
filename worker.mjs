@@ -1,5 +1,5 @@
 // Tannus Meme — Cloudflare Workers + D1. Read-only Solana monitoring.
-// Secrets: TELEGRAM_BOT_TOKEN, HELIUS_API_KEY, SETUP_SECRET.
+// Secrets: TELEGRAM_BOT_TOKEN, HELIUS_API_KEY. No additional setup secret.
 // Optional until /id: ADMIN_CHAT_ID. D1 binding: DB.
 const ORIGIN = 'https://tannus-meme-bot.alexwayner.workers.dev';
 const MAX_WALLETS = 30;
@@ -43,7 +43,7 @@ async function sync(e) {
  const addresses=wallets.map(w=>w.address);
  const {url,id}=JSON.parse(await get(e,'hook')||'{"url":"","id":""}');
  const target=ORIGIN+'/helius';
- const payload={webhookURL:target,webhookType:'enhanced',transactionTypes:['ANY'],accountAddresses:addresses,authHeader:await derived(e.SETUP_SECRET,'helius')};
+ const payload={webhookURL:target,webhookType:'enhanced',transactionTypes:['ANY'],accountAddresses:addresses,authHeader:await derived(e.TELEGRAM_BOT_TOKEN,'helius')};
  let hook=id&&url===target?id:null;
  if(!hook){
    const hooks=await helius(e);
@@ -192,29 +192,41 @@ async function onHelius(e,payload) {
  const day=Math.floor(Date.now()/86400000);
  if(await get(e,'clean_day')!==String(day)){await run(e,'DELETE FROM seen WHERE stamp<?',Math.floor(Date.now()/1000)-604800);await set(e,'clean_day',day);}
 }
-const setupPage = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ativar Tannus</title><style>body{font:17px system-ui;max-width:480px;margin:40px auto;padding:20px}input,button{font:inherit;display:block;margin:16px 0;padding:12px;width:90%}</style><h1>Ativar Tannus</h1><p>Informe somente o segredo de configuração escolhido no painel Cloudflare. Nunca o token do Telegram.</p><form method="post"><input type="password" name="secret" required autocomplete="off"><button>Ativar Telegram</button></form>`;
+// Activation is performed only by the Cloudflare scheduled trigger, never by an unauthenticated request.
+async function activate(e) {
+  if (!e.DB || !e.TELEGRAM_BOT_TOKEN) return;
+  const fingerprint=await derived(e.TELEGRAM_BOT_TOKEN,'activation-v2');
+  let current;
+  try { current=await get(e,'telegram_activation'); }
+  catch { await init(e); }
+  if(current===fingerprint)return;
+  await tg(e,'setWebhook',{url:ORIGIN+'/telegram',secret_token:await derived(e.TELEGRAM_BOT_TOKEN,'telegram'),allowed_updates:['message','callback_query'],max_connections:1,drop_pending_updates:false});
+  await tg(e,'setMyCommands',{commands:[{command:'start',description:'Menu'},{command:'id',description:'Meu ID'},{command:'vigiar',description:'Adicionar carteira'},{command:'listar',description:'Minhas carteiras'},{command:'estado',description:'Estado da vigia'},{command:'sincronizar',description:'Sincronizar Helius'}]});
+  await set(e,'telegram_activation',fingerprint);
+}
 export default {
+ async scheduled(controller,e,ctx) {
+  try { await activate(e); } catch { console.error('TELEGRAM_ACTIVATION_RETRY'); }
+ },
  async fetch(req,e) {
   const u=new URL(req.url),p=u.pathname;
-  if(p==='/'&&req.method==='GET')return response('Tannus Meme Worker online. A ativação do Telegram é separada.');
-  if(p==='/setup'&&req.method==='GET')return new Response(setupPage,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"}});
+  if(p==='/'&&req.method==='GET')return response('Tannus Meme Worker online. A ativação do Telegram é automática.');
+  if(p==='/setup'&&req.method==='GET'){
+    if(!e.DB||!e.TELEGRAM_BOT_TOKEN)return response('Configuração incompleta: confira DB e TELEGRAM_BOT_TOKEN.',503);
+    try{
+      if(await get(e,'telegram_activation')===await derived(e.TELEGRAM_BOT_TOKEN,'activation-v2'))return response('Telegram configurado. Envie /id no bot, configure ADMIN_CHAT_ID no painel e envie /start.');
+    }catch{}
+    return response('Aguardando ativação automática. Aguarde alguns minutos e tente /id no Telegram.');
+  }
   if(req.method!=='POST')return response('Not found',404);
-  if(!e.DB||!e.TELEGRAM_BOT_TOKEN||!e.SETUP_SECRET||e.SETUP_SECRET.length<20)return response('Configuração incompleta',503);
+  if(!e.DB||!e.TELEGRAM_BOT_TOKEN)return response('Configuração incompleta',503);
   try{
-   if(p==='/setup'){
-    const form=await req.formData();
-    if(!equal(String(form.get('secret')||''),e.SETUP_SECRET))return response('Não autorizado',403);
-    await init(e);
-    await tg(e,'setWebhook',{url:ORIGIN+'/telegram',secret_token:await derived(e.SETUP_SECRET,'telegram'),allowed_updates:['message','callback_query'],max_connections:1,drop_pending_updates:false});
-    await tg(e,'setMyCommands',{commands:[{command:'start',description:'Menu'},{command:'id',description:'Meu ID'},{command:'vigiar',description:'Adicionar carteira'},{command:'listar',description:'Minhas carteiras'},{command:'estado',description:'Estado da vigia'},{command:'sincronizar',description:'Sincronizar Helius'}]});
-    return response('Telegram configurado. Envie /id no bot, configure ADMIN_CHAT_ID no painel e envie /start.');
-   }
    if(p==='/telegram'){
-    if(!equal(req.headers.get('X-Telegram-Bot-Api-Secret-Token'),await derived(e.SETUP_SECRET,'telegram')))return response('Não autorizado',403);
+    if(!equal(req.headers.get('X-Telegram-Bot-Api-Secret-Token'),await derived(e.TELEGRAM_BOT_TOKEN,'telegram')))return response('Não autorizado',403);
     await telegram(e,await req.json());return response('ok');
    }
    if(p==='/helius'){
-    if(!equal(req.headers.get('Authorization'),await derived(e.SETUP_SECRET,'helius')))return response('Não autorizado',403);
+    if(!equal(req.headers.get('Authorization'),await derived(e.TELEGRAM_BOT_TOKEN,'helius')))return response('Não autorizado',403);
     await onHelius(e,await req.json());return response('ok');
    }
    return response('Not found',404);
